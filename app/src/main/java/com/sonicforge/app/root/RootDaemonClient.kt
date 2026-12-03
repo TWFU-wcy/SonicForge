@@ -20,8 +20,10 @@ data class DaemonStatus(
     val mbcAvailable: Boolean = false,
     /** 当前输出路由的显示名：「扬声器」「耳机」「蓝牙耳机」等。 */
     val route: String = "",
-    /** 是否因为输出到耳机/蓝牙而暂停了全部处理。 */
+    /** 是否因为耳机、通话或录音而暂停了全部处理。 */
     val paused: Boolean = false,
+    /** 暂停原因：NONE / HEADSET / CALL / RECORDING。 */
+    val pauseReason: String = "",
     /** 守护进程写这份状态时用的协议版本；0 表示老版本（没有这个字段）。 */
     val protocolVersion: Int = 0,
 ) {
@@ -235,6 +237,7 @@ class RootDaemonClient(private val context: Context) {
         var mbc = false
         var route = ""
         var paused = false
+        var pauseReason = ""
         var protocolVersion = 0
         text.lineSequence().forEach { line ->
             val idx = line.indexOf('=')
@@ -249,12 +252,13 @@ class RootDaemonClient(private val context: Context) {
                 "mbc" -> mbc = value == "1"
                 "route" -> route = value
                 "paused" -> paused = value == "1"
+                "pause_reason" -> pauseReason = value
                 "pv" -> protocolVersion = value.toIntOrNull() ?: 0
                 "error" -> error = value.ifBlank { null }
                 "ts" -> ts = value.toLongOrNull() ?: 0L
             }
         }
-        return DaemonStatus(ok, mode, pid, freqs, error, ts, mbc, route, paused, protocolVersion)
+        return DaemonStatus(ok, mode, pid, freqs, error, ts, mbc, route, paused, pauseReason, protocolVersion)
     }
 
     /** 读回当前生效的配置（App 自己写的 cmd 文件，重启后靠它恢复界面数值）。 */
@@ -312,8 +316,9 @@ class RootDaemonClient(private val context: Context) {
          * 这样老进程会被自动杀掉重拉，不会再出现「新 APK 跑旧代码」。
          *
          * 6：守护进程改为自己写事件日志（sf_daemon.log），加固建链重试与音效存活校验。
+         * 7：新增 pause_reason 字段，区分耳机/通话/录音暂停避让。
          */
-        const val DAEMON_PROTOCOL_VERSION = 6
+        const val DAEMON_PROTOCOL_VERSION = 7
 
         /**
          * 用于 pgrep/pkill 的模式。

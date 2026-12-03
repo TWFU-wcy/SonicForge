@@ -19,6 +19,12 @@ data class RootState(
     val suPath: String? = null,
     /** 系统单声道当前状态。 */
     val mono: Boolean = false,
+    /** 是否检测到 HyperOS 低功耗音频限流名单。 */
+    val lowPowerPresent: Boolean = false,
+    /** 低功耗音频限流名单是否已被旁路。 */
+    val lowPowerBypassed: Boolean = false,
+    /** 给设置页与诊断展示的低功耗策略摘要。 */
+    val lowPowerSummary: String = "",
     val error: String? = null,
     /** 供「诊断」弹窗直接展示的文本快照。 */
     val diagnostic: String = "",
@@ -43,6 +49,22 @@ class RootAudioManager private constructor(private val context: Context) {
     companion object {
         /** 一次性迁移最多扫多少张声卡（card 0..MaxCardScan-1）。 */
         private const val MaxCardScan = 8
+
+        /** 小米 / HyperOS 低功耗音频限流名单路径。 */
+        private const val LowPowerConfigPath = "/odm/etc/audio/audio_lowpower_app_list.xml"
+
+        /** 清空应用名单但保留模板结构的 XML，用于 mount -o bind 旁路限流。 */
+        private val LowPowerEmptyXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <packages>
+                <config>
+                    <template type="lowPowerShortVideo" volume="1.0" power_save="1.0"/>
+                    <template type="lowPowerLongVideo" volume="1.0" power_save="1.0"/>
+                    <template type="lowPowerGame" volume="1.0" power_save="1.0"/>
+                    <template type="lowPowerSva" volume="1.0" power_save="1.0"/>
+                </config>
+            </packages>
+        """.trimIndent() + "\n"
 
         @Volatile
         private var instance: RootAudioManager? = null
@@ -77,11 +99,13 @@ class RootAudioManager private constructor(private val context: Context) {
         val legacyNote = runCatching { restoreLegacyGain() }.getOrDefault("")
 
         val mono = readMono()
+        val lowPower = inspectLowPowerConfig()
 
         val diagnostic = buildString {
             appendLine("ROOT 诊断")
             appendLine("· su：$su")
             appendLine("· 系统单声道：${if (mono) "开" else "关"}")
+            appendLine("· 低功耗音质策略：${lowPower.diagnosticLine}")
             if (legacyNote.isNotEmpty()) {
                 appendLine("· 旧版硬件增益：$legacyNote")
             }
@@ -92,6 +116,9 @@ class RootAudioManager private constructor(private val context: Context) {
             available = true,
             suPath = su,
             mono = mono,
+            lowPowerPresent = lowPower.present,
+            lowPowerBypassed = lowPower.bypassed,
+            lowPowerSummary = lowPower.summary,
             diagnostic = diagnostic,
         )
     }
@@ -181,5 +208,98 @@ class RootAudioManager private constructor(private val context: Context) {
     private suspend fun readMono(): Boolean {
         val value = RootShell.read("settings get system master_mono", 5_000L)
         return value?.trim() == "1"
+    }
+
+    // ── HyperOS 低功耗音频限流排查与旁路 ────────────────────────────────────
+
+    private data class LowPowerStatus(
+        val present: Boolean,
+        val bypassed: Boolean,
+        val summary: String,
+        val diagnosticLine: String,
+    )
+
+    private suspend fun inspectLowPowerConfig(): LowPowerStatus {
+        val cmd = "if [ -f '$LowPowerConfigPath' ]; then " +
+            "echo '__SF_LP_EXISTS__=1'; " +
+            "grep -q '$LowPowerConfigPath' /proc/mounts 2>/dev/null && echo '__SF_LP_MOUNTED__=1' || echo '__SF_LP_MOUNTED__=0'; " +
+            "cat '$LowPowerConfigPath' 2>/dev/null; " +
+            "else echo '__SF_LP_EXISTS__=0'; fi"
+        val r = RootShell.exec(cmd, 6_000L)
+        if (!r.ok) {
+            return LowPowerStatus(
+                present = false,
+                bypassed = false,
+                summary = "",
+                diagnosticLine = "读取失败",
+            )
+        }
+        val lines = r.output.lineSequence().toList()
+        val exists = lines.any { it.trim() == "__SF_LP_EXISTS__=1" }
+        if (!exists) {
+            return LowPowerStatus(
+                present = false,
+                bypassed = false,
+                summary = "",
+                diagnosticLine = "未检测到（$LowPowerConfigPath 不存在）",
+            )
+        }
+        val mounted = lines.any { it.trim() == "__SF_LP_MOUNTED__=1" }
+        val xml = lines.filterNot { it.startsWith("__SF_LP_") }.joinToString("\n")
+        val packageCount = Regex("""<package\b""").findAll(xml).count()
+        val throttledTemplates = Regex("""<template\b[^>]*volume="([^"]+)"""").findAll(xml)
+            .count { m -> (m.groupValues[1].toFloatOrNull() ?: 1f) < 0.999f }
+        val bypassed = mounted || (packageCount == 0 && throttledTemplates == 0)
+
+        val summary = when {
+            mounted -> "已挂载空名单（当前无应用限流）"
+            bypassed -> "当前配置无应用限流"
+            else -> "检测到 $packageCount 条应用限流（$throttledTemplates 个模板降音）"
+        }
+        val diagnosticLine = "$summary（${if (mounted) "bind 已挂载" else "原厂文件"}）"
+        return LowPowerStatus(
+            present = true,
+            bypassed = bypassed,
+            summary = summary,
+            diagnosticLine = diagnosticLine,
+        )
+    }
+
+    /**
+     * 通过 bind mount 挂载/卸载空模板覆盖 `/odm/etc/audio/audio_lowpower_app_list.xml`。
+     * 不修改分区、不重启 audioserver；重启设备后自动失效。
+     */
+    suspend fun setLowPowerBypass(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (enabled) {
+            val file = java.io.File(context.filesDir, "sf_lowpower_app_list.xml")
+            val wrote = runCatching {
+                file.writeText(LowPowerEmptyXml)
+                file.setReadable(true, false)
+            }.isSuccess
+            if (!wrote) {
+                _state.value = _state.value.copy(error = "无法写入低功耗旁路模板")
+                return@withContext false
+            }
+            val src = file.absolutePath
+            val cmd = "chcon u:object_r:vendor_configs_file:s0 '$src' 2>/dev/null; " +
+                "(command -v nsenter >/dev/null 2>&1 && nsenter -t 1 -m -- /system/bin/mount -o bind '$src' '$LowPowerConfigPath' 2>/dev/null) || " +
+                "mount -o bind '$src' '$LowPowerConfigPath' 2>&1"
+            RootShell.exec(cmd, 8_000L)
+        } else {
+            val cmd = "(command -v nsenter >/dev/null 2>&1 && " +
+                "(nsenter -t 1 -m -- /system/bin/umount '$LowPowerConfigPath' 2>/dev/null || " +
+                "nsenter -t 1 -m -- /system/bin/umount -l '$LowPowerConfigPath' 2>/dev/null)) || " +
+                "umount '$LowPowerConfigPath' 2>/dev/null || umount -l '$LowPowerConfigPath' 2>/dev/null"
+            RootShell.exec(cmd, 8_000L)
+        }
+        val status = inspectLowPowerConfig()
+        val ok = status.bypassed == enabled
+        refresh()
+        if (!ok) {
+            _state.value = _state.value.copy(
+                error = "低功耗限流${if (enabled) "旁路" else "恢复"}失败",
+            )
+        }
+        ok
     }
 }

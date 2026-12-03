@@ -110,6 +110,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
+                    onLowPowerBypassChange = { enabled ->
+                        lifecycleScope.launch { rootManager.setLowPowerBypass(enabled) }
+                    },
                     themeMode = themeMode,
                     onThemeModeChange = {
                         themeMode = it

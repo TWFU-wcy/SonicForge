@@ -71,8 +71,10 @@ data class AudioState(
     val routedToBluetooth: Boolean = false,
     /** 当前输出路由的可读描述：「扬声器」「有线耳机」「蓝牙耳机」。 */
     val routeLabel: String = "扬声器",
-    /** 是否因为输出到耳机/蓝牙而自动暂停了全部处理。 */
+    /** 是否因为输出到耳机/蓝牙或通话/录音而自动暂停了全部处理。 */
     val pausedForHeadset: Boolean = false,
+    /** 暂停原因：NONE / HEADSET / CALL / RECORDING。 */
+    val pauseReason: String = "",
     /** 当前模式下允许的最大增益，UI 用它限制滑块。 */
     val maxBoostMillibel: Int = Preset.MaxSliderBoostMillibel,
 ) {
@@ -206,6 +208,7 @@ class AudioEngine(context: Context) {
             levelerAvailable = status.mbcAvailable,
             routeLabel = status.route.takeIf { it.isNotBlank() } ?: routeLabel(),
             pausedForHeadset = status.paused,
+            pauseReason = status.pauseReason,
             error = null,
         )
         Log.i(TAG, "已接管运行中的 ROOT 守护进程 pid=${status.pid} mode=${status.mode} boost=${cfg?.boost}")
@@ -261,6 +264,8 @@ class AudioEngine(context: Context) {
             active = false,
             mode = EngineMode.OFF,
             limiterActive = false,
+            pausedForHeadset = false,
+            pauseReason = "",
             error = null,
             // 关掉后界面不该再显示「当前实际 +23%」这类折算值
             effectiveBoostMillibel = 0,
@@ -443,6 +448,7 @@ class AudioEngine(context: Context) {
             routedToBluetooth = isBluetoothA2dpOn(),
             routeLabel = status?.route?.takeIf { it.isNotBlank() } ?: routeLabel(),
             pausedForHeadset = status?.paused ?: _state.value.pausedForHeadset,
+            pauseReason = status?.pauseReason ?: _state.value.pauseReason,
             mono = readSystemMono(),
             systemVolume = volume.first,
             maxSystemVolume = volume.second,
@@ -491,7 +497,7 @@ class AudioEngine(context: Context) {
             appendLine("守护进程存活：${status?.isAlive() == true}")
             appendLine("音效链生效：${status?.ok == true}")
             appendLine("守护进程模式：${status?.mode ?: "NONE"}")
-            appendLine("守护进程输出路由：${status?.route ?: "（未知）"}（耳机暂停：${status?.paused == true}）")
+            appendLine("守护进程输出路由：${status?.route ?: "（未知）"}（暂停：${status?.paused == true}，原因：${status?.pauseReason?.ifBlank { "NONE" } ?: "NONE"}）")
             appendLine("多段压缩（MBC）：${if (status?.mbcAvailable == true) "可用" else "不可用"}")
             appendLine("协议版本：${status?.protocolVersion ?: 0}（当前 App 期望 ${RootDaemonClient.DAEMON_PROTOCOL_VERSION}）")
             appendLine("失败原因：${status?.error?.takeIf { it.isNotBlank() } ?: "（无）"}")
@@ -607,6 +613,7 @@ class AudioEngine(context: Context) {
                 limiterActive = false,
                 routeLabel = status.route.takeIf { it.isNotBlank() } ?: _state.value.routeLabel,
                 pausedForHeadset = true,
+                pauseReason = status.pauseReason,
                 error = null,
             )
             Log.i(TAG, "ROOT 守护进程就绪，但当前输出为 ${status.route}，已暂停处理")
@@ -632,6 +639,7 @@ class AudioEngine(context: Context) {
             levelerAvailable = status.mbcAvailable,
             routeLabel = status.route.takeIf { it.isNotBlank() } ?: _state.value.routeLabel,
             pausedForHeadset = status.paused,
+            pauseReason = status.pauseReason,
             error = null,
         )
         Log.i(

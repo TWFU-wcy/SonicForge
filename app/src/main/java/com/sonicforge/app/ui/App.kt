@@ -237,6 +237,7 @@ fun SonicForgeApp(
     onBassChange: (Int) -> Unit,
     onLevelerChange: (Int) -> Unit,
     onMonoChange: (Boolean) -> Unit,
+    onLowPowerBypassChange: (Boolean) -> Unit = {},
     themeMode: String,
     onThemeModeChange: (String) -> Unit,
     onDiagnose: () -> String,
@@ -306,6 +307,7 @@ fun SonicForgeApp(
                             Tab.SETTINGS -> SettingsPage(
                                 state = state,
                                 onMonoChange = onMonoChange,
+                                onLowPowerBypassChange = onLowPowerBypassChange,
                                 themeMode = themeMode,
                                 onThemeModeChange = onThemeModeChange,
                                 onDiagnose = onDiagnose,
@@ -487,7 +489,7 @@ private fun HomePage(
         PageHeader(
             title = "SonicForge",
             subtitle = when {
-                state.pausedForHeadset -> "已连接${state.routeLabel} · 增强已暂停"
+                state.pausedForHeadset -> pauseHeaderSubtitle(state)
                 state.routedToBluetooth -> "已连接蓝牙输出"
                 root.available -> "ROOT 已授权 · 全局音效可用"
                 else -> "需要 ROOT 才能开启"
@@ -553,7 +555,7 @@ private fun HomePage(
                 }
                 Spacer(Modifier.height(14.dp))
                 if (state.pausedForHeadset) {
-                    StatusPill(active = false, text = "耳机输出 · 已暂停")
+                    StatusPill(active = false, text = pausePillText(state))
                 } else if (state.active) {
                     ActiveInfoRow(state = state, preset = preset)
                 } else {
@@ -619,7 +621,7 @@ private fun HomePage(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = if (state.pausedForHeadset) "耳机输出时不处理，拔出后自动恢复"
+                        text = if (state.pausedForHeadset) pauseSwitchCaption(state)
                         else if (state.active) "正在实时处理系统音频" else "打开后立即生效",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -727,6 +729,8 @@ private fun PresetRow(
                     imageVector = when (item.id) {
                         Preset.Speaker.id -> Icons.Filled.Speaker
                         Preset.Night.id -> Icons.Filled.Headphones
+                        Preset.Cinema.id -> Icons.Filled.LibraryMusic
+                        Preset.Bright.id -> Icons.Filled.Bolt
                         else -> Icons.Filled.GraphicEq
                     },
                     contentDescription = null,
@@ -1146,6 +1150,7 @@ private fun TunePage(
 private fun SettingsPage(
     state: AudioState,
     onMonoChange: (Boolean) -> Unit,
+    onLowPowerBypassChange: (Boolean) -> Unit = {},
     themeMode: String,
     onThemeModeChange: (String) -> Unit,
     onDiagnose: () -> String,
@@ -1192,6 +1197,39 @@ private fun SettingsPage(
                     )
                 }
                 Switch(checked = state.mono, onCheckedChange = onMonoChange)
+            }
+        }
+
+        if (root.available && root.lowPowerPresent) {
+            Spacer(Modifier.height(12.dp))
+            PaddedGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                horizontal = 18,
+                vertical = 6,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "解除低功耗音量限制",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = root.lowPowerSummary.ifBlank {
+                                "挂载空模板覆盖系统低功耗应用名单，避免短视频/游戏被自动压音（不重启音频服务）"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = root.lowPowerBypassed,
+                        onCheckedChange = onLowPowerBypassChange,
+                    )
+                }
             }
         }
 
@@ -1508,6 +1546,24 @@ private fun ValueSlider(
             )
         }
     }
+}
+
+private fun pauseHeaderSubtitle(state: AudioState): String = when (state.pauseReason) {
+    "CALL" -> "通话中 · 增强已暂停"
+    "RECORDING" -> "录音中 · 增强已暂停"
+    else -> "已连接${state.routeLabel} · 增强已暂停"
+}
+
+private fun pausePillText(state: AudioState): String = when (state.pauseReason) {
+    "CALL" -> "通话中 · 已暂停"
+    "RECORDING" -> "录音中 · 已暂停"
+    else -> "耳机输出 · 已暂停"
+}
+
+private fun pauseSwitchCaption(state: AudioState): String = when (state.pauseReason) {
+    "CALL" -> "通话或语音时自动暂停，结束后自动恢复"
+    "RECORDING" -> "录音或语音输入时自动暂停，结束后自动恢复"
+    else -> "耳机输出时不处理，拔出后自动恢复"
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

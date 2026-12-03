@@ -53,7 +53,7 @@ object RootDaemon {
      *
      * 只要状态文件里新增/改动了字段，这个数字就要 +1。
      */
-    private const val ProtocolVersion = 6
+    private const val ProtocolVersion = 7
 
     /** 三段的分频点（Hz），也是每段的截止频率。 */
     private val MbcCutoffs = floatArrayOf(200f, 2000f, 20000f)
@@ -78,12 +78,14 @@ object RootDaemon {
 
     /** 输出路由快照。 */
     private class RouteInfo(
-        /** 只有内置扬声器（或听筒）时才是 true。 */
+        /** 只有内置扬声器且不在通话/录音时才是 true。 */
         val speakerOnly: Boolean,
-        /** 给人看的名字：「扬声器」「耳机」「蓝牙耳机」「USB 耳机」。 */
+        /** 给人看的名字：「扬声器」「耳机」「蓝牙耳机」「通话中」「录音中」。 */
         val label: String,
         /** 是否真的读到了系统数据（读不到时保守放行）。 */
         val detected: Boolean,
+        /** 暂停原因：NONE / HEADSET / CALL / RECORDING。 */
+        val pauseReason: String = "NONE",
     )
 
     @JvmStatic
@@ -196,10 +198,10 @@ object RootDaemon {
                                 "mbc=${chain.mbcAvailable} err=${chain.error}",
                         )
                     } else {
-                        // 非扬声器输出：不建链
+                        // 非扬声器输出或通话/录音避让：不建链
                         paused = true
                         writeStatus(statusFile, chain, null, route, paused)
-                        DaemonLog.i("当前输出为 ${route.label}，暂停所有处理")
+                        DaemonLog.i("当前状态为 ${route.label}（${route.pauseReason}），暂停所有处理")
                     }
                     lastBeat = System.currentTimeMillis()
                 }
@@ -209,7 +211,10 @@ object RootDaemon {
             if (System.currentTimeMillis() - lastRouteTick > RoutePollMs) {
                 lastRouteTick = System.currentTimeMillis()
                 val latest = routeMonitor.detect()
-                if (latest.speakerOnly != route.speakerOnly || latest.label != route.label) {
+                if (latest.speakerOnly != route.speakerOnly ||
+                    latest.label != route.label ||
+                    latest.pauseReason != route.pauseReason
+                ) {
                     route = latest
                     val cfg = activeConfig
                     if (cfg != null && cfg.active) {
@@ -220,11 +225,11 @@ object RootDaemon {
                             writeStatus(statusFile, chain, null, route, paused)
                             DaemonLog.i("输出切回 ${route.label}，恢复处理 mode=${chain.mode} err=${chain.error}")
                         } else {
-                            // 切到耳机/蓝牙：释放整条链
+                            // 切到耳机/蓝牙或进入通话/录音：释放整条链
                             chain.release()
                             paused = true
                             writeStatus(statusFile, chain, null, route, paused)
-                            DaemonLog.i("输出切到 ${route.label}，暂停所有处理")
+                            DaemonLog.i("进入 ${route.label}（${route.pauseReason}），暂停所有处理")
                         }
                         lastBeat = System.currentTimeMillis()
                     } else {
@@ -305,6 +310,7 @@ object RootDaemon {
             appendLine("mbc=${if (chain.mbcAvailable) 1 else 0}")
             appendLine("route=${route.label}")
             appendLine("paused=${if (paused) 1 else 0}")
+            appendLine("pause_reason=${route.pauseReason}")
             appendLine("error=${error ?: chain.error ?: ""}")
             appendLine("ts=${System.currentTimeMillis()}")
         }
@@ -657,18 +663,22 @@ object RootDaemon {
     }
 
     /**
-     * 输出路由探测。
+     * 输出路由与通话/录音避让探测。
      *
      * 守护进程是独立进程，拿不到 App 的 AudioManager，所以直接读
-     * `dumpsys media.audio_flinger` 里的 `Output devices:` 行。这行是
-     * AudioFlinger 对每条 output thread 当前接的设备，比 `dumpsys audio`
-     * 的流表更直接，而且整个 dump 只要几十毫秒。
+     * `dumpsys media.audio_flinger` 里的 `Output devices:` 与 `Input thread` 块，
+     * 并只在确认为外放时再读 `dumpsys audio` 核对当前音频模式（通话 / VoIP）。
      *
-     * 只有「内置扬声器 / 听筒」才算外放；耳机、蓝牙、USB、HDMI 一律算
-     * 非外放，此时把整条音效链停掉。
+     * 只有「内置扬声器 / 听筒」且「非通话、非活跃录音」才放行增强；
+     * 耳机、蓝牙、USB、HDMI、语音通话、活跃录音一律暂停整条音效链。
      */
     private class RouteMonitor {
         private val outputLine = Regex("""Output devices:\s*(0x[0-9a-fA-F]+)\s*\(([^)]*)\)""")
+        private val inputHeader = Regex("""(?m)^Input thread\s+0x""")
+        private val nextThreadHeader = Regex("""(?m)^(?:Output|Input|Direct output|Offload|Mmap|Duplicating)\s+thread\s+0x""")
+        private val activeTrackCount = Regex("""Tracks of which\s+(\d+)\s+are active""")
+        private val standbyNo = Regex("""Standby:\s*no\b""", RegexOption.IGNORE_CASE)
+        private val audioModeLine = Regex("""(?m)^\s*(?:mMode\s*[:=]|Current\s+mode\s*[:=])\s*(MODE_[A-Z_]+)""")
 
         fun detect(): RouteInfo {
             val text = runCatching {
@@ -682,12 +692,12 @@ object RootDaemon {
 
             if (text.isNullOrBlank()) {
                 // 读不到就保守放行：宁可增强着，也不要让用户觉得开关失灵
-                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false)
+                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false, pauseReason = "NONE")
             }
 
             val names = outputLine.findAll(text).map { it.groupValues[2].trim() }.toList()
             if (names.isEmpty()) {
-                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false)
+                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false, pauseReason = "NONE")
             }
 
             // 排除只在通话/回环里出现的线程，它们不影响媒体播放
@@ -696,23 +706,85 @@ object RootDaemon {
                     name.contains("FM_TUNER") || name.contains("NONE")
             }
             if (media.isEmpty()) {
-                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false)
+                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false, pauseReason = "NONE")
             }
 
             val hasNonSpeaker = media.any { name -> !isBuiltinOutput(name) }
-            val label = when {
-                !hasNonSpeaker -> "扬声器"
-                media.any { it.contains("BLUETOOTH_A2DP") || it.contains("BLE_HEADSET") || it.contains("BLE_SPEAKER") } -> "蓝牙耳机"
-                media.any { it.contains("USB_HEADSET") || it.contains("USB_DEVICE") } -> "USB 耳机"
-                media.any { it.contains("HEARING_AID") } -> "助听器"
-                media.any { it.contains("HDMI") || it.contains("LINE") } -> "外接设备"
-                else -> "耳机"
+            if (hasNonSpeaker) {
+                val label = when {
+                    media.any { it.contains("BLUETOOTH_A2DP") || it.contains("BLE_HEADSET") || it.contains("BLE_SPEAKER") } -> "蓝牙耳机"
+                    media.any { it.contains("USB_HEADSET") || it.contains("USB_DEVICE") } -> "USB 耳机"
+                    media.any { it.contains("HEARING_AID") } -> "助听器"
+                    media.any { it.contains("HDMI") || it.contains("LINE") } -> "外接设备"
+                    else -> "耳机"
+                }
+                return RouteInfo(speakerOnly = false, label = label, detected = true, pauseReason = "HEADSET")
             }
-            return RouteInfo(speakerOnly = !hasNonSpeaker, label = label, detected = true)
+
+            if (detectActiveCall()) {
+                return RouteInfo(speakerOnly = false, label = "通话中", detected = true, pauseReason = "CALL")
+            }
+
+            if (detectActiveRecording(text)) {
+                return RouteInfo(speakerOnly = false, label = "录音中", detected = true, pauseReason = "RECORDING")
+            }
+
+            return RouteInfo(speakerOnly = true, label = "扬声器", detected = true, pauseReason = "NONE")
         }
 
         private fun isBuiltinOutput(name: String): Boolean =
             name.contains("SPEAKER") || name.contains("EARPIECE")
+
+        /**
+         * 检查当前是否处于电话或 VoIP 通话模式（MODE_IN_CALL / MODE_IN_COMMUNICATION）。
+         * 只匹配实时状态行，避免被 AudioService 历史事件日志里的 setMode(...) 误伤。
+         */
+        private fun detectActiveCall(): Boolean {
+            val out = runCatching {
+                val process = ProcessBuilder("dumpsys", "audio")
+                    .redirectErrorStream(true)
+                    .start()
+                val text = process.inputStream.bufferedReader().readText()
+                process.waitFor()
+                text
+            }.getOrNull() ?: return false
+
+            val match = audioModeLine.find(out) ?: return false
+            val mode = match.groupValues[1]
+            return mode == "MODE_IN_CALL" || mode == "MODE_IN_COMMUNICATION"
+        }
+
+        /**
+         * 从 AudioFlinger 的 Input thread 块判断是否有活跃录音。
+         * 排除 HOTWORD / SOUND_TRIGGER（如小爱同学语音唤醒）与回环线程，避免常驻误暂停。
+         */
+        private fun detectActiveRecording(flingerText: String): Boolean {
+            val matches = inputHeader.findAll(flingerText).toList()
+            for (m in matches) {
+                val start = m.range.first
+                val next = nextThreadHeader.find(flingerText, start + 12)
+                val block = if (next != null) flingerText.substring(start, next.range.first)
+                else flingerText.substring(start)
+
+                if (block.contains("HOTWORD") || block.contains("SOUND_TRIGGER") ||
+                    block.contains("ECHO_REFERENCE") || block.contains("TELEPHONY_RX") ||
+                    block.contains("FM_TUNER") || block.contains("REMOTE_SUBMIX")
+                ) {
+                    continue
+                }
+
+                val trackCount = activeTrackCount.find(block)?.groupValues?.get(1)?.toIntOrNull()
+                if (trackCount != null) {
+                    if (trackCount > 0) return true
+                    continue
+                }
+
+                if (standbyNo.containsMatchIn(block) && block.contains("ACTIVE")) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     /**

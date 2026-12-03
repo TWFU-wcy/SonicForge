@@ -182,6 +182,33 @@ data class Preset(
             levelerStrength = 700,
         )
 
-        val All = listOf(Default, Voice, Speaker, Night)
+        /**
+         * 影音饱满：参考联名听感优化曲线（低频厚实、2 kHz 略收去箱音、8~16 kHz 拉出空气感），
+         * 低频段克制留余量给低音增强动态折算，兼顾小音量氛围与满音量不破音。
+         */
+        val Cinema = Preset(
+            id = "cinema",
+            label = "影音饱满",
+            boostMillibel = 300,
+            minBoostMillibel = FloorBoostMillibel,
+            eqLevelsDb = intArrayOf(120, 220, 300, 280, 160, 0, -180, -60, 240, 380),
+            bassBoostStrength = 350,
+            levelerStrength = 500,
+        )
+
+        /**
+         * 清脆通透：V 型流行曲线，低频干净有弹性、压低 1 kHz 闷罐感，4~16 kHz 明显提亮。
+         */
+        val Bright = Preset(
+            id = "bright",
+            label = "清脆通透",
+            boostMillibel = 320,
+            minBoostMillibel = FloorBoostMillibel,
+            eqLevelsDb = intArrayOf(180, 260, 280, 140, -180, -340, -100, 220, 440, 240),
+            bassBoostStrength = 300,
+            levelerStrength = 450,
+        )
+
+        val All = listOf(Default, Voice, Speaker, Night, Cinema, Bright)
     }
 }
