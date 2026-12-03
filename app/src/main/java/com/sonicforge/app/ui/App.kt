@@ -110,6 +110,7 @@ import com.sonicforge.app.audio.EngineMode
 import com.sonicforge.app.audio.Preset
 import com.sonicforge.app.ui.theme.SonicForgeTheme
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** 底部 Dock 的三个页面 */
@@ -343,14 +344,13 @@ private fun BottomScrim(modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .height(230.dp)
+            .height(112.dp)
             .background(
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    0.30f to base.copy(alpha = 0.55f),
-                    0.55f to base.copy(alpha = 0.94f),
-                    0.78f to base,
-                    1f to base,
+                    0.45f to base.copy(alpha = 0.16f),
+                    0.78f to base.copy(alpha = 0.45f),
+                    1f to base.copy(alpha = 0.68f),
                 )
             )
     )
@@ -1136,17 +1136,15 @@ private fun TunePage(
                 label = "低音增强",
                 value = state.bassBoostStrength.toFloat(),
                 range = 0f..1000f,
-                steps = 99,
                 display = "%d%%".format(state.bassBoostStrength / 10),
                 enabled = state.active && !state.pausedForHeadset,
-                onChange = { onBassChange(it.toInt()) },
+                onChange = { onBassChange((it / 10f).roundToInt() * 10) },
             )
             Spacer(Modifier.height(4.dp))
             ValueSlider(
                 label = "响度均衡",
                 value = state.levelerStrength.toFloat(),
                 range = 0f..1000f,
-                steps = 99,
                 display = when {
                     !state.active -> "需开启增强"
                     !state.levelerAvailable -> "本机不支持"
@@ -1154,7 +1152,7 @@ private fun TunePage(
                     else -> "%d%%".format(state.levelerStrength / 10)
                 },
                 enabled = state.active && !state.pausedForHeadset && state.levelerAvailable,
-                onChange = { onLevelerChange(it.toInt()) },
+                onChange = { onLevelerChange((it / 10f).roundToInt() * 10) },
             )
             Text(
                 text = "把视频忽大忽小的音量拉平，整体响度不变",
