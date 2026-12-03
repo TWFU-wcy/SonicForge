@@ -70,7 +70,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -251,12 +253,22 @@ fun SonicForgeApp(
     var preset by remember {
         mutableStateOf(Preset.All.firstOrNull { it.id == initialPresetId } ?: Preset.Default)
     }
+    val backdropLayer = rememberGraphicsLayer()
+    var backdropOrigin by remember { mutableStateOf(Offset.Zero) }
 
     Box(Modifier.fillMaxSize()) {
-        AppBackground()
         // 修复深色模式下无显式 color 的 Text 变成纯黑（透明容器导致 contentColor 丢失）
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-            Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { backdropOrigin = it.positionInRoot() }
+                    .drawWithContent {
+                        backdropLayer.record { this@drawWithContent.drawContent() }
+                        drawLayer(backdropLayer)
+                    }
+            ) {
+                AppBackground()
                 AnimatedContent(
                     targetState = tab,
                     // 左右平移：新页从侧边滑入，旧页向反方向退出一小段（视差），
@@ -322,13 +334,14 @@ fun SonicForgeApp(
                     }
                 }
             }
-            // Dock 悬浮在内容之上，内容从它下方穿过，玻璃才真的“透”出来
-            // 底部渐变遮罩：让内容在到达 Dock 之前淡出，Dock 上不会有文字残影
+            // Dock 悬浮在内容之上，实时采样并模糊后方背景与页面内容形成真毛玻璃
             BottomScrim(Modifier.align(Alignment.BottomCenter))
             GlassDock(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 selected = tab,
                 onSelect = { tab = it },
+                backdropLayer = backdropLayer,
+                backdropOrigin = backdropOrigin,
             )
         }
     }
@@ -361,41 +374,81 @@ private fun GlassDock(
     modifier: Modifier = Modifier,
     selected: Tab,
     onSelect: (Tab) -> Unit,
+    backdropLayer: GraphicsLayer? = null,
+    backdropOrigin: Offset = Offset.Zero,
 ) {
-    // 外层圆角 28dp，内部选中态胶囊用 16dp 圆角 —— 二者同一套圆角语言，不会出现「圆角框里套一个正圆」
+    // 外层圆角 28dp，内部选中态胶囊用 20dp 圆角 —— 二者同一套圆角语言
     val shape = RoundedCornerShape(28.dp)
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val useRealBlur = supportsBlur && backdropLayer != null
+    var dockOrigin by remember { mutableStateOf(Offset.Zero) }
 
-    Row(
+    // Android 12+ 启用真毛玻璃实时模糊时适当降低染色不透明度，让后方色彩柔和透出；
+    // Android 9~11 不支持 RenderEffect 模糊，保持较高不透明度防止未模糊文字干扰图标识别。
+    val fillTop = if (dark) {
+        Color(0xFF141824).copy(alpha = if (useRealBlur) 0.42f else 0.70f)
+    } else {
+        Color.White.copy(alpha = if (useRealBlur) 0.56f else 0.78f)
+    }
+    val fillBottom = if (dark) {
+        Color(0xFF10131C).copy(alpha = if (useRealBlur) 0.30f else 0.60f)
+    } else {
+        Color.White.copy(alpha = if (useRealBlur) 0.38f else 0.66f)
+    }
+    val strokeTop = Color.White.copy(alpha = if (dark) 0.24f else 0.88f)
+    val strokeBottom = Color.White.copy(alpha = if (dark) 0.10f else 0.38f)
+
+    Box(
         modifier
             .padding(horizontal = 26.dp, vertical = 14.dp)
             // 触摸拦截层：正好覆盖整块玻璃（含图标之间的空隙），空白处也吞掉点击，
             // 不会穿透到底下的开关/预设卡片。子项 clickable 先消费事件，父层只兜底。
             .pointerInput(Unit) { detectTapGestures { } }
-            .glass(
+            .shadow(
+                elevation = 14.dp,
                 shape = shape,
-                fillTop = 0.78f,
-                fillBottom = 0.66f,
-                strokeTop = 0.85f,
-                strokeBottom = 0.35f,
-                elevation = 12,
-                darkScale = 0.90f,
-                darkTint = Color(0xFF12151D),
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (dark) 0.34f else 0.12f),
+                spotColor = Color.Black.copy(alpha = if (dark) 0.34f else 0.12f),
             )
-            // 上下左右留白必须等宽（都是 8dp）：
-            // 格高 52dp、胶囊高 40dp 居中 → 胶囊自己上下还留 6dp；
-            // 所以这里垂直只加 2dp，2 + 6 = 8dp，与水平方向的 8dp 完全对齐。
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        // 三格等宽、胶囊与格同宽：三个色块（选中的实心、未选中的透明）宽度完全一致，
-        // 相邻间隔和两端留白都正好是 8dp，视觉节奏完全均匀。
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clip(shape)
+            .onGloballyPositioned { dockOrigin = it.positionInRoot() }
     ) {
-        Tab.entries.forEach { item ->
-            DockItem(
-                tab = item,
-                selected = item == selected,
-                onClick = { onSelect(item) },
+        if (useRealBlur) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .blur(radius = 22.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                    .drawBehind {
+                        val dx = dockOrigin.x - backdropOrigin.x
+                        val dy = dockOrigin.y - backdropOrigin.y
+                        translate(left = -dx, top = -dy) {
+                            drawLayer(backdropLayer!!)
+                        }
+                    }
             )
+        }
+        Row(
+            Modifier
+                .background(Brush.verticalGradient(listOf(fillTop, fillBottom)))
+                .border(1.dp, Brush.verticalGradient(listOf(strokeTop, strokeBottom)), shape)
+                // 上下左右留白必须等宽（都是 8dp）：
+                // 格高 52dp、胶囊高 40dp 居中 → 胶囊自己上下还留 6dp；
+                // 所以这里垂直只加 2dp，2 + 6 = 8dp，与水平方向的 8dp 完全对齐。
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            // 三格等宽、胶囊与格同宽：三个色块（选中的实心、未选中的透明）宽度完全一致，
+            // 相邻间隔和两端留白都正好是 8dp，视觉节奏完全均匀。
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Tab.entries.forEach { item ->
+                DockItem(
+                    tab = item,
+                    selected = item == selected,
+                    onClick = { onSelect(item) },
+                )
+            }
         }
     }
 }
