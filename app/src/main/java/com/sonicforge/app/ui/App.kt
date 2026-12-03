@@ -236,6 +236,7 @@ fun SonicForgeApp(
     onEqBandChange: (Int, Int) -> Unit,
     onBassChange: (Int) -> Unit,
     onLevelerChange: (Int) -> Unit,
+    onBoseOptimizeChange: (Boolean) -> Unit = {},
     onMonoChange: (Boolean) -> Unit,
     onLowPowerBypassChange: (Boolean) -> Unit = {},
     themeMode: String,
@@ -303,6 +304,7 @@ fun SonicForgeApp(
                                 onEqBandChange = onEqBandChange,
                                 onBassChange = onBassChange,
                                 onLevelerChange = onLevelerChange,
+                                onBoseOptimizeChange = onBoseOptimizeChange,
                             )
                             Tab.SETTINGS -> SettingsPage(
                                 state = state,
@@ -729,8 +731,8 @@ private fun PresetRow(
                     imageVector = when (item.id) {
                         Preset.Speaker.id -> Icons.Filled.Speaker
                         Preset.Night.id -> Icons.Filled.Headphones
-                        Preset.Cinema.id -> Icons.Filled.LibraryMusic
-                        Preset.Bright.id -> Icons.Filled.Bolt
+                        Preset.Harman.id, Preset.Cinema.id -> Icons.Filled.LibraryMusic
+                        Preset.Jbl.id -> Icons.Filled.Bolt
                         else -> Icons.Filled.GraphicEq
                     },
                     contentDescription = null,
@@ -994,6 +996,7 @@ private fun TunePage(
     onEqBandChange: (Int, Int) -> Unit,
     onBassChange: (Int) -> Unit,
     onLevelerChange: (Int) -> Unit,
+    onBoseOptimizeChange: (Boolean) -> Unit = {},
 ) {
     Column(
         Modifier
@@ -1043,9 +1046,32 @@ private fun TunePage(
             horizontal = 18,
             vertical = 16,
         ) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Bose 听感优化",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (state.boseOptimize)
+                            "已叠加 Bose 声学基底（暖厚低频 · 去箱音 · 高频通透）"
+                        else "已关闭，仅按下方均衡滑杆输出",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = state.boseOptimize,
+                    onCheckedChange = onBoseOptimizeChange,
+                )
+            }
             Text(
                 text = if (state.eqBandCount > 0)
-                    "${state.eqBandCount} 段 · 每段 ±6 dB"
+                    "${state.eqBandCount} 段微调 · 每段 ±6 dB"
                 else "开启后读取设备真实频段",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

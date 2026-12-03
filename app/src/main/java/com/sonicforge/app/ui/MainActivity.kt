@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
                     onEqBandChange = { band, db -> engine.setEqBand(band, db) },
                     onBassChange = { engine.setBassBoost(it) },
                     onLevelerChange = { engine.setLeveler(it) },
+                    onBoseOptimizeChange = { engine.setBoseOptimize(it) },
                     onMonoChange = { enabled ->
                         // 单声道只走 ROOT（settings put system master_mono），
                         // 普通 App 写系统设置需要用户在设置里手动授权，这里不再提供那条路。

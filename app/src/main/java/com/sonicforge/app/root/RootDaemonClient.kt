@@ -56,6 +56,8 @@ data class DaemonConfigSnapshot(
     /** 系统音量最大时保留的最小补偿，单位 1/100 dB（默认 0 = 完全让路）。 */
     val boostMin: Int = 0,
     val leveler: Int = 0,
+    /** 是否开启 Bose 听感优化声学基底。 */
+    val bose: Boolean = true,
 )
 
 /**
@@ -86,6 +88,7 @@ class RootDaemonClient(private val context: Context) {
         bass: Int,
         boostMin: Int = 0,
         leveler: Int = 0,
+        bose: Boolean = true,
     ) {
         runCatching {
             cmdFile.writeText(
@@ -96,6 +99,7 @@ class RootDaemonClient(private val context: Context) {
                     appendLine("eq=${eq.joinToString(",")}")
                     appendLine("bass=$bass")
                     appendLine("leveler=$leveler")
+                    appendLine("bose=${if (bose) 1 else 0}")
                 },
             )
         }
@@ -271,6 +275,7 @@ class RootDaemonClient(private val context: Context) {
         var bass = 0
         var boostMin = 0
         var leveler = 0
+        var bose = true
         text.lineSequence().forEach { line ->
             val idx = line.indexOf('=')
             if (idx <= 0) return@forEach
@@ -283,9 +288,10 @@ class RootDaemonClient(private val context: Context) {
                 "eq" -> eq = value.split(',').mapNotNull { it.toIntOrNull() }.toIntArray()
                 "bass" -> bass = value.toIntOrNull() ?: 0
                 "leveler" -> leveler = value.toIntOrNull() ?: 0
+                "bose" -> bose = value != "0"
             }
         }
-        DaemonConfigSnapshot(active, boost, eq, bass, boostMin, leveler)
+        DaemonConfigSnapshot(active, boost, eq, bass, boostMin, leveler, bose)
     }.getOrNull()
 
     /** 读取守护进程事件日志尾部，用于诊断与导出。 */
@@ -317,8 +323,9 @@ class RootDaemonClient(private val context: Context) {
          *
          * 6：守护进程改为自己写事件日志（sf_daemon.log），加固建链重试与音效存活校验。
          * 7：新增 pause_reason 字段，区分耳机/通话/录音暂停避让。
+         * 8：支持 bose= 声学基底开关。
          */
-        const val DAEMON_PROTOCOL_VERSION = 7
+        const val DAEMON_PROTOCOL_VERSION = 8
 
         /**
          * 用于 pgrep/pkill 的模式。

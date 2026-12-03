@@ -61,6 +61,8 @@ data class AudioState(
     val bassBoostStrength: Int = 0,
     /** 响度均衡强度 0..1000，0 = 关闭。 */
     val levelerStrength: Int = 0,
+    /** 是否开启 Bose 听感优化声学基底。 */
+    val boseOptimize: Boolean = true,
     /** 本机 DSP 是否支持多段压缩（响度均衡依赖它）。 */
     val levelerAvailable: Boolean = false,
     /** 限幅器是否在工作（守护进程报告 FULL 时为真）。 */
@@ -118,6 +120,7 @@ data class AudioState(
 class AudioEngine(context: Context) {
 
     private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("sonicforge", Context.MODE_PRIVATE)
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -136,6 +139,7 @@ class AudioEngine(context: Context) {
             eqCenterFreqs = CanonicalEqFreqs,
             bassBoostStrength = Preset.Default.bassBoostStrength,
             levelerStrength = Preset.Default.levelerStrength,
+            boseOptimize = prefs.getBoolean(BoseOptimizeKey, true),
             presetId = Preset.Default.id,
         )
     )
@@ -205,6 +209,7 @@ class AudioEngine(context: Context) {
             eqLevelsDb = cfg?.eq?.takeIf { it.isNotEmpty() } ?: _state.value.eqLevelsDb,
             bassBoostStrength = cfg?.bass?.coerceIn(0, 1000) ?: _state.value.bassBoostStrength,
             levelerStrength = cfg?.leveler?.coerceIn(0, 1000) ?: _state.value.levelerStrength,
+            boseOptimize = cfg?.bose ?: _state.value.boseOptimize,
             levelerAvailable = status.mbcAvailable,
             routeLabel = status.route.takeIf { it.isNotBlank() } ?: routeLabel(),
             pausedForHeadset = status.paused,
@@ -385,6 +390,19 @@ class AudioEngine(context: Context) {
         pushRootConfig()
     }
 
+    /**
+     * Bose 听感优化开关：作为一个声学基底叠在当前均衡曲线之上，
+     * 不破坏当前选中的预设名称。
+     */
+    @Synchronized
+    fun setBoseOptimize(enabled: Boolean) {
+        prefs.edit().putBoolean(BoseOptimizeKey, enabled).apply()
+        _state.value = _state.value.copy(boseOptimize = enabled)
+        if (_state.value.mode == EngineMode.ROOT) {
+            pushRootConfig()
+        }
+    }
+
     /** ROOT 直接写入系统设置后，同步一下 UI 状态。 */
     fun syncMono(enabled: Boolean) {
         _state.value = _state.value.copy(mono = enabled)
@@ -482,7 +500,7 @@ class AudioEngine(context: Context) {
         appendLine("当前模式：${_state.value.mode}")
         appendLine("增益：上限 ${_state.value.boostMillibel / 100f} dB → 当前折算 ${_state.value.gainDb} dB（感知 +${_state.value.gainPercent}%）")
         appendLine("系统音量：${_state.value.systemVolume}/${_state.value.maxSystemVolume}")
-        appendLine("均衡 ${_state.value.eqBandCount} 段 / 限幅 ${_state.value.limiterActive}")
+        appendLine("均衡 ${_state.value.eqBandCount} 段 / Bose 优化 ${if (_state.value.boseOptimize) "开" else "关"} / 限幅 ${_state.value.limiterActive}")
         appendLine("响度均衡：${_state.value.levelerStrength} / 1000（本机支持：${_state.value.levelerAvailable}）")
         _state.value.error?.takeIf { it.isNotBlank() }?.let { appendLine("界面报错：$it") }
         appendLine()
@@ -562,6 +580,7 @@ class AudioEngine(context: Context) {
             // 低音强度存基准值，随音量递减由守护进程按同一条曲线折算
             bassBoostStrength = preset.bassBoostStrength.coerceIn(0, 1000),
             levelerStrength = preset.levelerStrength.coerceIn(0, 1000),
+            boseOptimize = _state.value.boseOptimize,
             levelerAvailable = _state.value.levelerAvailable,
             limiterActive = limiter,
             mono = readSystemMono(),
@@ -587,6 +606,7 @@ class AudioEngine(context: Context) {
             bass = s.bassBoostStrength,
             boostMin = s.minBoostMillibel,
             leveler = s.levelerStrength,
+            bose = s.boseOptimize,
         )
     }
 
@@ -601,6 +621,7 @@ class AudioEngine(context: Context) {
             bass = snapshot.bassBoostStrength,
             boostMin = snapshot.minBoostMillibel,
             leveler = snapshot.levelerStrength,
+            bose = snapshot.boseOptimize,
         )
         val started = runCatching { client.start() }.getOrDefault(false)
         val status = if (started) runCatching { client.readStatus() }.getOrNull() else null
@@ -722,5 +743,8 @@ class AudioEngine(context: Context) {
 
         /** 系统单声道设置项（无障碍 → 单声道音频）。 */
         const val SystemMonoKey = "master_mono"
+
+        /** Bose 听感优化偏好键。 */
+        const val BoseOptimizeKey = "bose_optimize"
     }
 }

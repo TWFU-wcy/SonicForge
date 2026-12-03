@@ -53,7 +53,7 @@ object RootDaemon {
      *
      * 只要状态文件里新增/改动了字段，这个数字就要 +1。
      */
-    private const val ProtocolVersion = 7
+    private const val ProtocolVersion = 8
 
     /** 三段的分频点（Hz），也是每段的截止频率。 */
     private val MbcCutoffs = floatArrayOf(200f, 2000f, 20000f)
@@ -194,8 +194,8 @@ object RootDaemon {
                         writeStatus(statusFile, chain, null, route, paused)
                         DaemonLog.i(
                             "应用配置 boost=${applied.boost} bass=${applied.bass} " +
-                                "leveler=${applied.leveler} mode=${chain.mode} " +
-                                "mbc=${chain.mbcAvailable} err=${chain.error}",
+                                "leveler=${applied.leveler} bose=${if (applied.bose) 1 else 0} " +
+                                "mode=${chain.mode} mbc=${chain.mbcAvailable} err=${chain.error}",
                         )
                     } else {
                         // 非扬声器输出或通话/录音避让：不建链
@@ -373,7 +373,7 @@ object RootDaemon {
                     val band = DynamicsProcessing.EqBand(
                         true,
                         freqs[i].toFloat(),
-                        totalGainDb(sampleCurve(cfg.eq, freqs[i]), freqs[i], cfg.bass),
+                        totalGainDb(sampleCurve(cfg.eq, freqs[i]), freqs[i], cfg.bass, cfg.bose),
                     )
                     runCatching { dp.setPreEqBandAllChannelsTo(i, band) }
                 }
@@ -568,9 +568,16 @@ object RootDaemon {
         }
     }
 
-    private fun totalGainDb(eqDb: Int, freq: Int, bassStrength: Int): Float {
+    private fun totalGainDb(
+        eqDb: Int,
+        freq: Int,
+        bassStrength: Int,
+        boseOptimize: Boolean,
+    ): Float {
+        val boseDb = if (boseOptimize) sampleCurve(Preset.BoseOptimizeCurve, freq) else 0
+        val combinedEqDb = (eqDb + boseDb).coerceIn(-750, 750)
         val bass = bassStrength / 1000f * MaxBassExtraDb * bassWeight(freq)
-        return (eqDb / 100f + bass).coerceIn(-12f, 12f)
+        return (combinedEqDb / 100f + bass).coerceIn(-12f, 12f)
     }
     private fun bassWeight(freq: Int): Float = when {
         freq <= 62 -> 1.0f
@@ -614,6 +621,8 @@ object RootDaemon {
         val boostMin: Int = 0,
         /** 响度均衡强度 0..1000，0 = 关闭。 */
         val leveler: Int = 0,
+        /** 是否叠加 Bose 听感优化基底曲线。 */
+        val bose: Boolean = true,
     ) {
         /**
          * 按系统音量折算出一份实际要下发的配置。
@@ -630,7 +639,7 @@ object RootDaemon {
             val effBoost = Preset.effectiveBoostMillibel(max, min, volume, maxVolume)
             val effBass = Preset.effectiveBass(bass, volume, maxVolume)
             if (effBoost == boost && effBass == bass) return this
-            return DaemonConfig(active, effBoost, eq, effBass, boostMin, leveler)
+            return DaemonConfig(active, effBoost, eq, effBass, boostMin, leveler, bose)
         }
 
         companion object {
@@ -640,6 +649,7 @@ object RootDaemon {
                 var bass = 0
                 var boostMin = 0
                 var leveler = 0
+                var bose = true
                 var eq = IntArray(0)
                 text.lineSequence().forEach { line ->
                     val idx = line.indexOf('=')
@@ -652,12 +662,13 @@ object RootDaemon {
                         "boost_min" -> boostMin = value.toIntOrNull() ?: boostMin
                         "bass" -> bass = value.toIntOrNull() ?: bass
                         "leveler" -> leveler = value.toIntOrNull() ?: leveler
+                        "bose" -> bose = value != "0"
                         "eq" -> eq = value.split(',')
                             .mapNotNull { it.trim().toIntOrNull() }
                             .toIntArray()
                     }
                 }
-                return DaemonConfig(active, boost, eq, bass, boostMin, leveler)
+                return DaemonConfig(active, boost, eq, bass, boostMin, leveler, bose)
             }
         }
     }

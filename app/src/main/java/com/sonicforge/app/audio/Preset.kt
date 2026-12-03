@@ -136,39 +136,79 @@ data class Preset(
         }
 
         /**
-         * 标准增强：轻微降掉最低两段避免低频先削波，中频抬一点让口齿更清楚，
-         * 高频略收，整体听感是"更清楚"而不是"更吵"。
+         * Bose 听感优化声学基底（对数插值自 20 段尊享优化曲线并做微居中平衡）。
+         * 低频适度暖厚、1~4 kHz 微收消去手机小喇叭箱音/鼻音、8~16 kHz 拉出空气感；
+         * 开启后由守护进程叠在当前均衡曲线上，与各预设和自定义滑杆兼容。
+         */
+        val BoseOptimizeCurve = intArrayOf(180, 220, 260, 240, 80, -120, -300, -180, 140, 360)
+
+        /**
+         * Bose 默认：均衡滑杆归零，由「Bose 听感优化」声学基底主导三频平衡；
+         * 关闭优化开关后即回到纯平原始频响。
          */
         val Default = Preset(
             id = "default",
-            label = "标准增强",
+            label = "Bose 默认",
             boostMillibel = 330,
             minBoostMillibel = FloorBoostMillibel,
-            eqLevelsDb = intArrayOf(-150, -80, 0, 40, 0, 60, 120, 80, 20, -120),
+            eqLevelsDb = IntArray(10) { 0 },
+            bassBoostStrength = 200,
+            levelerStrength = 500,
+        )
+
+        /** 哈曼卡顿：低频饱满、人声靠前、高频顺滑耐听。 */
+        val Harman = Preset(
+            id = "harman",
+            label = "哈曼卡顿",
+            boostMillibel = 300,
+            minBoostMillibel = FloorBoostMillibel,
+            eqLevelsDb = intArrayOf(180, 220, 240, 200, 120, 180, 260, 100, -180, -320),
             bassBoostStrength = 250,
             levelerStrength = 500,
         )
 
-        /** 人声增强：切掉低频隆隆声与高频齿音，1~4 kHz 抬升，人声更靠前。 */
+        /** JBL 活力：V 型曲线，低频有弹性、中频微收、高频更明亮。 */
+        val Jbl = Preset(
+            id = "jbl",
+            label = "JBL 活力",
+            boostMillibel = 320,
+            minBoostMillibel = FloorBoostMillibel,
+            eqLevelsDb = intArrayOf(180, 220, 240, 100, -180, -340, -100, 220, 360, 180),
+            bassBoostStrength = 250,
+            levelerStrength = 450,
+        )
+
+        /** 声场开阔：参考 3D 空间调音曲线，微抬中低频、收 2 kHz、拉高 8 kHz 空间细节。 */
+        val Cinema = Preset(
+            id = "cinema",
+            label = "声场开阔",
+            boostMillibel = 300,
+            minBoostMillibel = FloorBoostMillibel,
+            eqLevelsDb = intArrayOf(-60, -40, 0, 40, 160, -80, -240, 80, 260, -40),
+            bassBoostStrength = 200,
+            levelerStrength = 450,
+        )
+
+        /** 人声通透：切掉低频隆隆声与高频齿音，1~4 kHz 抬升，人声更靠前。 */
         val Voice = Preset(
             id = "voice",
-            label = "人声增强",
+            label = "人声通透",
             boostMillibel = 270,
             minBoostMillibel = FloorBoostMillibel,
-            eqLevelsDb = intArrayOf(-300, -200, -50, 120, 260, 360, 300, 140, -60, -260),
+            eqLevelsDb = intArrayOf(-280, -220, -120, 40, 180, 280, 340, 240, 0, -200),
             bassBoostStrength = 0,
             levelerStrength = 600,
         )
 
-        /** 外放最大：补偿给得最足，但低频只做小幅提升，重心放在中高频的穿透力。 */
+        /** 外放最大：补偿给得最足，低频克制，重心放在中高频穿透力。 */
         val Speaker = Preset(
             id = "speaker",
             label = "外放最大",
             boostMillibel = MaxSliderBoostMillibel,
             minBoostMillibel = FloorBoostMillibel,
-            eqLevelsDb = intArrayOf(0, 60, 60, 30, 0, 50, 150, 110, 30, -180),
-            bassBoostStrength = 450,
-            levelerStrength = 400,
+            eqLevelsDb = intArrayOf(-80, 0, 40, 40, 40, 120, 220, 180, 60, -140),
+            bassBoostStrength = 400,
+            levelerStrength = 450,
         )
 
         /** 夜间清晰：等响度补偿思路，小音量下补两端，同时压掉 500 Hz 的浑浊感。 */
@@ -177,38 +217,11 @@ data class Preset(
             label = "夜间清晰",
             boostMillibel = 200,
             minBoostMillibel = FloorBoostMillibel,
-            eqLevelsDb = intArrayOf(180, 140, 40, 0, -40, 20, 160, 220, 160, 0),
-            bassBoostStrength = 150,
+            eqLevelsDb = intArrayOf(140, 100, 20, 0, -40, 40, 180, 240, 160, 0),
+            bassBoostStrength = 120,
             levelerStrength = 700,
         )
 
-        /**
-         * 影音饱满：参考联名听感优化曲线（低频厚实、2 kHz 略收去箱音、8~16 kHz 拉出空气感），
-         * 低频段克制留余量给低音增强动态折算，兼顾小音量氛围与满音量不破音。
-         */
-        val Cinema = Preset(
-            id = "cinema",
-            label = "影音饱满",
-            boostMillibel = 300,
-            minBoostMillibel = FloorBoostMillibel,
-            eqLevelsDb = intArrayOf(120, 220, 300, 280, 160, 0, -180, -60, 240, 380),
-            bassBoostStrength = 350,
-            levelerStrength = 500,
-        )
-
-        /**
-         * 清脆通透：V 型流行曲线，低频干净有弹性、压低 1 kHz 闷罐感，4~16 kHz 明显提亮。
-         */
-        val Bright = Preset(
-            id = "bright",
-            label = "清脆通透",
-            boostMillibel = 320,
-            minBoostMillibel = FloorBoostMillibel,
-            eqLevelsDb = intArrayOf(180, 260, 280, 140, -180, -340, -100, 220, 440, 240),
-            bassBoostStrength = 300,
-            levelerStrength = 450,
-        )
-
-        val All = listOf(Default, Voice, Speaker, Night, Cinema, Bright)
+        val All = listOf(Default, Harman, Jbl, Cinema, Voice, Speaker, Night)
     }
 }
