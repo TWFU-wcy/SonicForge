@@ -497,6 +497,7 @@ class AudioEngine(context: Context) {
         appendLine("机型：${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("系统：Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
         appendLine("输出路由：${routeLabel()}")
+        appendLine("AudioManager 输出设备：${outputDevicesSummary()}")
         appendLine("当前模式：${_state.value.mode}")
         appendLine("增益：上限 ${_state.value.boostMillibel / 100f} dB → 当前折算 ${_state.value.gainDb} dB（感知 +${_state.value.gainPercent}%）")
         appendLine("系统音量：${_state.value.systemVolume}/${_state.value.maxSystemVolume}")
@@ -674,26 +675,64 @@ class AudioEngine(context: Context) {
     private fun routeLabel(): String = runCatching {
         val types = connectedDeviceTypes()
         when {
+            types.any { it == AudioDeviceInfo.TYPE_BLE_SPEAKER } -> "蓝牙音箱"
+
+            types.any { it == AudioDeviceInfo.TYPE_BLE_BROADCAST } -> "蓝牙广播"
+
             types.any {
-                it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    it == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it == AudioDeviceInfo.TYPE_BLE_HEADSET ||
                     it == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
             } -> "蓝牙耳机"
 
+            types.any { it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } -> "蓝牙音频"
+
+            types.any { it == AudioDeviceInfo.TYPE_USB_HEADSET } -> "USB 耳机"
+
+            types.any {
+                it == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it == AudioDeviceInfo.TYPE_USB_ACCESSORY
+            } -> "USB 音频"
+
             types.any {
                 it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it == AudioDeviceInfo.TYPE_USB_HEADSET
+                    it == AudioDeviceInfo.TYPE_WIRED_HEADSET
             } -> "有线耳机"
+
+            types.any { it == AudioDeviceInfo.TYPE_HEARING_AID } -> "助听器"
+
+            types.any {
+                it == AudioDeviceInfo.TYPE_HDMI ||
+                    it == AudioDeviceInfo.TYPE_HDMI_ARC ||
+                    it == AudioDeviceInfo.TYPE_HDMI_EARC ||
+                    it == AudioDeviceInfo.TYPE_LINE_ANALOG ||
+                    it == AudioDeviceInfo.TYPE_LINE_DIGITAL ||
+                    it == AudioDeviceInfo.TYPE_AUX_LINE ||
+                    it == AudioDeviceInfo.TYPE_DOCK ||
+                    it == AudioDeviceInfo.TYPE_DOCK_ANALOG
+            } -> "外接设备"
 
             else -> "扬声器"
         }
     }.getOrDefault("扬声器")
 
     private fun isBluetoothA2dpOn(): Boolean = runCatching {
+        val types = connectedDeviceTypes()
+        val hasBt = types.any {
+            it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                it == AudioDeviceInfo.TYPE_BLE_BROADCAST
+        }
         @Suppress("DEPRECATION")
-        audioManager.isBluetoothA2dpOn
+        hasBt || audioManager.isBluetoothA2dpOn
     }.getOrDefault(false)
+
+    private fun outputDevicesSummary(): String = runCatching {
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .joinToString(", ") { d -> "${d.type}:${d.productName}" }
+            .ifBlank { "（空）" }
+    }.getOrDefault("（读取失败）")
 
     private fun connectedDeviceTypes(): Set<Int> = runCatching {
         audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.toSet()

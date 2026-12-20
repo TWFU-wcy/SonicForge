@@ -173,6 +173,17 @@ app/src/main/java/com/sonicforge/app/
 
 ## 更新日志
 
+### 1.7.1
+
+**修复**
+
+- **蓝牙耳机 / 蓝牙音箱与外接设备未自动暂停增强**：守护进程路由监测升级为 `AudioSystem` 策略路由 + `dumpsys audio`（`STREAM_MUSIC`）+ `dumpsys media.audio_flinger` 多源解析，不再因蓝牙空闲待机或 Android 14–17 新格式（多设备行、单数 `Output device:`、AIDL 花括号/纯十六进制）漏判；内置输出改用精确白名单（`SPEAKER` / `SPEAKER_SAFE` / `EARPIECE`），修复 `BLUETOOTH_A2DP_SPEAKER`、`BLE_SPEAKER` 及多设备字符串因含 `SPEAKER` 子串被误判为手机外放的问题，协议版本升至 `9`
+- **守护进程启动状态竞态**：移除首次读取配置前的未初始化状态写入，进入非外放态时防御性释放旧链，切回外放时先按当前系统音量重算增益再建链
+
+**优化**
+
+- 补全 App 侧蓝牙音箱 / BLE 广播 / USB / HDMI / LINE / 助听器等路由兜底识别，暂停提示按真实设备类型显示（如「蓝牙音箱 · 已暂停」），并在「音效诊断」中附带 `AudioManager` 输出设备清单
+
 ### 1.7.0
 
 **新增**

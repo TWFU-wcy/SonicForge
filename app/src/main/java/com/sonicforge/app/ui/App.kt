@@ -1634,13 +1634,13 @@ private fun pauseHeaderSubtitle(state: AudioState): String = when (state.pauseRe
 private fun pausePillText(state: AudioState): String = when (state.pauseReason) {
     "CALL" -> "通话中 · 已暂停"
     "RECORDING" -> "录音中 · 已暂停"
-    else -> "耳机输出 · 已暂停"
+    else -> "${state.routeLabel} · 已暂停"
 }
 
 private fun pauseSwitchCaption(state: AudioState): String = when (state.pauseReason) {
     "CALL" -> "通话或语音时自动暂停，结束后自动恢复"
     "RECORDING" -> "录音或语音输入时自动暂停，结束后自动恢复"
-    else -> "耳机输出时不处理，拔出后自动恢复"
+    else -> "${state.routeLabel}输出时不处理，断开后自动恢复"
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -1,11 +1,13 @@
 package com.sonicforge.app.daemon
 
+import android.media.AudioAttributes
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.LoudnessEnhancer
 import android.util.Log
 import com.sonicforge.app.audio.Preset
 import java.io.File
+import java.lang.reflect.Method
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -53,7 +55,7 @@ object RootDaemon {
      *
      * 只要状态文件里新增/改动了字段，这个数字就要 +1。
      */
-    private const val ProtocolVersion = 8
+    private const val ProtocolVersion = 9
 
     /** 三段的分频点（Hz），也是每段的截止频率。 */
     private val MbcCutoffs = floatArrayOf(200f, 2000f, 20000f)
@@ -75,18 +77,6 @@ object RootDaemon {
 
     /** 重试间隔上限（毫秒）：连续失败时按指数退避，最多等这么久。 */
     private const val RetryMaxMs = 60_000L
-
-    /** 输出路由快照。 */
-    private class RouteInfo(
-        /** 只有内置扬声器且不在通话/录音时才是 true。 */
-        val speakerOnly: Boolean,
-        /** 给人看的名字：「扬声器」「耳机」「蓝牙耳机」「通话中」「录音中」。 */
-        val label: String,
-        /** 是否真的读到了系统数据（读不到时保守放行）。 */
-        val detected: Boolean,
-        /** 暂停原因：NONE / HEADSET / CALL / RECORDING。 */
-        val pauseReason: String = "NONE",
-    )
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -125,7 +115,11 @@ object RootDaemon {
         // 硬推只会把耳机推到失真。
         val routeMonitor = RouteMonitor()
         var route = routeMonitor.detect()
-        var paused = false
+        DaemonLog.i(
+            "初始路由 label=${route.label} reason=${route.pauseReason} " +
+                "source=${route.source} raw=${route.rawDevices} detected=${route.detected}",
+        )
+        var paused = !route.speakerOnly
         var lastRouteTick = 0L
 
         // 系统音量：用户按音量键时增益要跟着降下来。
@@ -135,7 +129,6 @@ object RootDaemon {
         var lastAppliedVolume = -1
         // 音效存活校验的节流时间戳
         var lastHealthTick = 0L
-        writeStatus(statusFile, chain, null, route, paused)
 
         /**
          * 应用一份配置，并维护重试状态。
@@ -198,10 +191,14 @@ object RootDaemon {
                                 "mode=${chain.mode} mbc=${chain.mbcAvailable} err=${chain.error}",
                         )
                     } else {
-                        // 非扬声器输出或通话/录音避让：不建链
+                        // 非扬声器输出或通话/录音避让：释放旧链并暂停
+                        chain.release()
                         paused = true
                         writeStatus(statusFile, chain, null, route, paused)
-                        DaemonLog.i("当前状态为 ${route.label}（${route.pauseReason}），暂停所有处理")
+                        DaemonLog.i(
+                            "当前状态为 ${route.label}（${route.pauseReason} " +
+                                "source=${route.source} raw=${route.rawDevices}），暂停所有处理",
+                        )
                     }
                     lastBeat = System.currentTimeMillis()
                 }
@@ -219,17 +216,31 @@ object RootDaemon {
                     val cfg = activeConfig
                     if (cfg != null && cfg.active) {
                         if (route.speakerOnly) {
-                            // 回到外放：重新建链
-                            applyWithRetry(cfg)
+                            // 回到外放：先按当前系统音量重新折算再建链
+                            val base = baseConfig
+                            val volume = volumeMonitor.read()
+                            val toApply = if (base != null && volume.first >= 0) {
+                                lastAppliedVolume = volume.first
+                                base.withVolume(volume.first, volume.second).also { activeConfig = it }
+                            } else {
+                                cfg
+                            }
+                            applyWithRetry(toApply)
                             paused = false
                             writeStatus(statusFile, chain, null, route, paused)
-                            DaemonLog.i("输出切回 ${route.label}，恢复处理 mode=${chain.mode} err=${chain.error}")
+                            DaemonLog.i(
+                                "输出切回 ${route.label}（source=${route.source} raw=${route.rawDevices}），" +
+                                    "恢复处理 mode=${chain.mode} boost=${toApply.boost} err=${chain.error}",
+                            )
                         } else {
-                            // 切到耳机/蓝牙或进入通话/录音：释放整条链
+                            // 切到耳机/蓝牙/外接设备或进入通话/录音：释放整条链
                             chain.release()
                             paused = true
                             writeStatus(statusFile, chain, null, route, paused)
-                            DaemonLog.i("进入 ${route.label}（${route.pauseReason}），暂停所有处理")
+                            DaemonLog.i(
+                                "进入 ${route.label}（${route.pauseReason} " +
+                                    "source=${route.source} raw=${route.rawDevices}），暂停所有处理",
+                            )
                         }
                         lastBeat = System.currentTimeMillis()
                     } else {
@@ -297,7 +308,7 @@ object RootDaemon {
         file: File,
         chain: EffectChain,
         error: String?,
-        route: RouteInfo,
+        route: RouteParser.RouteDecision,
         paused: Boolean,
     ) {
         val text = buildString {
@@ -676,126 +687,145 @@ object RootDaemon {
     /**
      * 输出路由与通话/录音避让探测。
      *
-     * 守护进程是独立进程，拿不到 App 的 AudioManager，所以直接读
-     * `dumpsys media.audio_flinger` 里的 `Output devices:` 与 `Input thread` 块，
-     * 并只在确认为外放时再读 `dumpsys audio` 核对当前音频模式（通话 / VoIP）。
+     * 优先通过反射查询 AudioSystem（与 AudioPolicyService 实时一致，零子进程开销）；
+     * 若未能命中外接设备，再依次核对 `dumpsys audio` 的 `STREAM_MUSIC` 路由与
+     * `dumpsys media.audio_flinger` 活跃输出线程，并同时检测通话/录音避让。
      *
      * 只有「内置扬声器 / 听筒」且「非通话、非活跃录音」才放行增强；
-     * 耳机、蓝牙、USB、HDMI、语音通话、活跃录音一律暂停整条音效链。
+     * 耳机、蓝牙耳机、蓝牙音箱、USB、HDMI、语音通话、活跃录音一律暂停整条音效链。
      */
     private class RouteMonitor {
-        private val outputLine = Regex("""Output devices:\s*(0x[0-9a-fA-F]+)\s*\(([^)]*)\)""")
-        private val inputHeader = Regex("""(?m)^Input thread\s+0x""")
-        private val nextThreadHeader = Regex("""(?m)^(?:Output|Input|Direct output|Offload|Mmap|Duplicating)\s+thread\s+0x""")
-        private val activeTrackCount = Regex("""Tracks of which\s+(\d+)\s+are active""")
-        private val standbyNo = Regex("""Standby:\s*no\b""", RegexOption.IGNORE_CASE)
-        private val audioModeLine = Regex("""(?m)^\s*(?:mMode\s*[:=]|Current\s+mode\s*[:=])\s*(MODE_[A-Z_]+)""")
+        private var reflectionInitialized = false
+        private var reflectionWarned = false
+        private var mediaAttributes: AudioAttributes? = null
+        private var getDevicesForAttr2: Method? = null
+        private var getDevicesForAttr1: Method? = null
+        private var getDevicesForStream: Method? = null
+        private var getInternalTypeMethod: Method? = null
+        private var getTypeMethod: Method? = null
 
-        fun detect(): RouteInfo {
-            val text = runCatching {
-                val process = ProcessBuilder("dumpsys", "media.audio_flinger")
-                    .redirectErrorStream(true)
-                    .start()
-                val out = process.inputStream.bufferedReader().readText()
-                process.waitFor()
-                out
+        fun detect(): RouteParser.RouteDecision {
+            val policyTokens = queryAudioSystemMediaTokens()
+            if (policyTokens.any { !RouteParser.isIgnoredToken(it) && !RouteParser.isBuiltinToken(it) }) {
+                return RouteParser.evaluate(policyTokens, null, null)
+            }
+
+            val audioDump = runCommand("dumpsys", "audio")
+            if (audioDump != null) {
+                val musicTokens = RouteParser.parseDumpsysAudioMusicDevices(audioDump)
+                if (musicTokens.any { !RouteParser.isBuiltinToken(it) }) {
+                    return RouteParser.evaluate(policyTokens, audioDump, null)
+                }
+            }
+
+            val flingerDump = runCommand("dumpsys", "media.audio_flinger")
+            return RouteParser.evaluate(policyTokens, audioDump, flingerDump)
+        }
+
+        private fun initReflectionIfNeeded() {
+            if (reflectionInitialized) return
+            reflectionInitialized = true
+            runCatching {
+                mediaAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val audioSystemClass = Class.forName("android.media.AudioSystem")
+                getDevicesForAttr2 = runCatching {
+                    audioSystemClass.getMethod(
+                        "getDevicesForAttributes",
+                        AudioAttributes::class.java,
+                        Boolean::class.javaPrimitiveType,
+                    )
+                }.getOrNull()
+                if (getDevicesForAttr2 == null) {
+                    getDevicesForAttr1 = runCatching {
+                        audioSystemClass.getMethod(
+                            "getDevicesForAttributes",
+                            AudioAttributes::class.java,
+                        )
+                    }.getOrNull()
+                }
+                if (getDevicesForAttr2 == null && getDevicesForAttr1 == null) {
+                    getDevicesForStream = runCatching {
+                        audioSystemClass.getMethod(
+                            "getDevicesForStream",
+                            Int::class.javaPrimitiveType,
+                        )
+                    }.getOrNull()
+                }
+            }.onFailure { e ->
+                warnReflectionOnce("初始化 AudioSystem 反射失败: ${e.message}")
+            }
+        }
+
+        private fun queryAudioSystemMediaTokens(): List<String> {
+            initReflectionIfNeeded()
+            val attrs = mediaAttributes
+            val listResult = runCatching {
+                when {
+                    getDevicesForAttr2 != null && attrs != null ->
+                        getDevicesForAttr2?.invoke(null, attrs, false) as? List<*>
+                    getDevicesForAttr1 != null && attrs != null ->
+                        getDevicesForAttr1?.invoke(null, attrs) as? List<*>
+                    else -> null
+                }
+            }.onFailure { e ->
+                warnReflectionOnce("调用 AudioSystem.getDevicesForAttributes 失败: ${e.message}")
             }.getOrNull()
 
-            if (text.isNullOrBlank()) {
-                // 读不到就保守放行：宁可增强着，也不要让用户觉得开关失灵
-                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false, pauseReason = "NONE")
-            }
-
-            val names = outputLine.findAll(text).map { it.groupValues[2].trim() }.toList()
-            if (names.isEmpty()) {
-                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false, pauseReason = "NONE")
-            }
-
-            // 排除只在通话/回环里出现的线程，它们不影响媒体播放
-            val media = names.filterNot { name ->
-                name.contains("TELEPHONY_TX") || name.contains("REMOTE_SUBMIX") ||
-                    name.contains("FM_TUNER") || name.contains("NONE")
-            }
-            if (media.isEmpty()) {
-                return RouteInfo(speakerOnly = true, label = "扬声器", detected = false, pauseReason = "NONE")
-            }
-
-            val hasNonSpeaker = media.any { name -> !isBuiltinOutput(name) }
-            if (hasNonSpeaker) {
-                val label = when {
-                    media.any { it.contains("BLUETOOTH_A2DP") || it.contains("BLE_HEADSET") || it.contains("BLE_SPEAKER") } -> "蓝牙耳机"
-                    media.any { it.contains("USB_HEADSET") || it.contains("USB_DEVICE") } -> "USB 耳机"
-                    media.any { it.contains("HEARING_AID") } -> "助听器"
-                    media.any { it.contains("HDMI") || it.contains("LINE") } -> "外接设备"
-                    else -> "耳机"
+            if (!listResult.isNullOrEmpty()) {
+                val tokens = ArrayList<String>(listResult.size)
+                for (item in listResult) {
+                    if (item == null) continue
+                    val token = extractDeviceAttributeToken(item)
+                    if (token != null && !RouteParser.isIgnoredToken(token)) {
+                        tokens.add(token)
+                    }
                 }
-                return RouteInfo(speakerOnly = false, label = label, detected = true, pauseReason = "HEADSET")
+                if (tokens.isNotEmpty()) return tokens.distinct()
             }
 
-            if (detectActiveCall()) {
-                return RouteInfo(speakerOnly = false, label = "通话中", detected = true, pauseReason = "CALL")
-            }
-
-            if (detectActiveRecording(text)) {
-                return RouteInfo(speakerOnly = false, label = "录音中", detected = true, pauseReason = "RECORDING")
-            }
-
-            return RouteInfo(speakerOnly = true, label = "扬声器", detected = true, pauseReason = "NONE")
+            val streamMethod = getDevicesForStream ?: return emptyList()
+            val mask = runCatching {
+                streamMethod.invoke(null, 3) as? Int
+            }.onFailure { e ->
+                warnReflectionOnce("调用 AudioSystem.getDevicesForStream 失败: ${e.message}")
+            }.getOrNull() ?: return emptyList()
+            return RouteParser.decodeLegacyDeviceMask(mask)
         }
 
-        private fun isBuiltinOutput(name: String): Boolean =
-            name.contains("SPEAKER") || name.contains("EARPIECE")
-
-        /**
-         * 检查当前是否处于电话或 VoIP 通话模式（MODE_IN_CALL / MODE_IN_COMMUNICATION）。
-         * 只匹配实时状态行，避免被 AudioService 历史事件日志里的 setMode(...) 误伤。
-         */
-        private fun detectActiveCall(): Boolean {
-            val out = runCatching {
-                val process = ProcessBuilder("dumpsys", "audio")
-                    .redirectErrorStream(true)
-                    .start()
-                val text = process.inputStream.bufferedReader().readText()
-                process.waitFor()
-                text
-            }.getOrNull() ?: return false
-
-            val match = audioModeLine.find(out) ?: return false
-            val mode = match.groupValues[1]
-            return mode == "MODE_IN_CALL" || mode == "MODE_IN_COMMUNICATION"
-        }
-
-        /**
-         * 从 AudioFlinger 的 Input thread 块判断是否有活跃录音。
-         * 排除 HOTWORD / SOUND_TRIGGER（如小爱同学语音唤醒）与回环线程，避免常驻误暂停。
-         */
-        private fun detectActiveRecording(flingerText: String): Boolean {
-            val matches = inputHeader.findAll(flingerText).toList()
-            for (m in matches) {
-                val start = m.range.first
-                val next = nextThreadHeader.find(flingerText, start + 12)
-                val block = if (next != null) flingerText.substring(start, next.range.first)
-                else flingerText.substring(start)
-
-                if (block.contains("HOTWORD") || block.contains("SOUND_TRIGGER") ||
-                    block.contains("ECHO_REFERENCE") || block.contains("TELEPHONY_RX") ||
-                    block.contains("FM_TUNER") || block.contains("REMOTE_SUBMIX")
-                ) {
-                    continue
-                }
-
-                val trackCount = activeTrackCount.find(block)?.groupValues?.get(1)?.toIntOrNull()
-                if (trackCount != null) {
-                    if (trackCount > 0) return true
-                    continue
-                }
-
-                if (standbyNo.containsMatchIn(block) && block.contains("ACTIVE")) {
-                    return true
-                }
+        private fun extractDeviceAttributeToken(obj: Any): String? {
+            if (getInternalTypeMethod == null && getTypeMethod == null) {
+                val cls = obj.javaClass
+                getInternalTypeMethod = runCatching { cls.getMethod("getInternalType") }.getOrNull()
+                getTypeMethod = runCatching { cls.getMethod("getType") }.getOrNull()
             }
-            return false
+            getInternalTypeMethod?.let { method ->
+                val code = runCatching { method.invoke(obj) as? Int }.getOrNull()
+                if (code != null) return RouteParser.internalTypeToToken(code)
+            }
+            getTypeMethod?.let { method ->
+                val type = runCatching { method.invoke(obj) as? Int }.getOrNull()
+                if (type != null) return RouteParser.deviceInfoTypeToToken(type)
+            }
+            return null
         }
+
+        private fun warnReflectionOnce(message: String) {
+            if (reflectionWarned) return
+            reflectionWarned = true
+            DaemonLog.w(message)
+        }
+
+        private fun runCommand(vararg args: String): String? = runCatching {
+            val process = ProcessBuilder(*args)
+                .redirectErrorStream(true)
+                .start()
+            val out = process.inputStream.bufferedReader().readText()
+            process.waitFor()
+            out
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     /**

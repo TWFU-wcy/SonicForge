@@ -324,8 +324,9 @@ class RootDaemonClient(private val context: Context) {
          * 6：守护进程改为自己写事件日志（sf_daemon.log），加固建链重试与音效存活校验。
          * 7：新增 pause_reason 字段，区分耳机/通话/录音暂停避让。
          * 8：支持 bose= 声学基底开关。
+         * 9：路由判定升级为 AudioSystem + dumpsys audio + AudioFlinger 多源精确解析。
          */
-        const val DAEMON_PROTOCOL_VERSION = 8
+        const val DAEMON_PROTOCOL_VERSION = 9
 
         /**
          * 用于 pgrep/pkill 的模式。
